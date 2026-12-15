@@ -83,27 +83,36 @@
       line-height: 1.5;
     }
 
-    /* Auf Handys/Tablets zeigt der eingebettete PDF-Viewer oft nur die
-       erste Seite. Dort wird er durch einen Hinweis ersetzt. */
-    .touch-note {
-      display: none;
-      padding: 24px 18px;
-      background: #f7f7f7;
-      border: 1px solid #ddd;
-      border-radius: 12px;
+    /* Die PDF-Seiten werden per PDF.js gezeichnet und im Viewer gescrollt */
+    .viewer {
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 12px;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .pdf-page {
+      display: block;
+      margin: 0 auto 12px;
+      background: #ffffff;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+    }
+
+    .pdf-page:last-child {
+      margin-bottom: 0;
+    }
+
+    .pdf-page canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .viewer-status {
+      padding: 40px 20px;
       color: #555;
       font-size: 16px;
       line-height: 1.5;
-    }
-
-    @media (hover: none) and (pointer: coarse) {
-      .viewer {
-        display: none;
-      }
-
-      .touch-note {
-        display: block;
-      }
     }
     /* ===== Ende PDF-Bereich ===== */
 
@@ -212,21 +221,19 @@
       Entdecke meine handgemachten Produkte.
     </p>
 
-<object
+<div
   class="viewer"
-  data="produktkatalog.pdf?v=1#zoom=page-width&toolbar=0&navpanes=0"
-  type="application/pdf"
+  id="pdfViewer"
+  role="document"
   aria-label="Aktueller Produktkatalog von Crafted by N.F.">
-  <div class="viewer-fallback">
-    Dein Browser kann den Katalog hier nicht anzeigen.
-    Nutze bitte „Katalog separat öffnen“.
-  </div>
-</object>
+  <div class="viewer-status">Katalog wird geladen …</div>
+</div>
 
-<p class="touch-note">
-  Tippe auf „Katalog separat öffnen“, um den Katalog in voller Größe
-  anzusehen und bequem zu zoomen.
-</p>
+<noscript>
+  <p class="fallback">
+    Bitte aktiviere JavaScript oder nutze „Katalog separat öffnen“.
+  </p>
+</noscript>
 
     <p class="fallback">
       Falls der Katalog nicht angezeigt wird, nutze
@@ -259,6 +266,118 @@
     </div>
 
   </main>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    (function () {
+      var PDF_URL = "produktkatalog.pdf?v=1";
+      var viewer = document.getElementById("pdfViewer");
+
+      function showError() {
+        viewer.innerHTML =
+          '<div class="viewer-status">Der Katalog konnte hier nicht angezeigt werden. ' +
+          'Nutze bitte „Katalog separat öffnen“.</div>';
+      }
+
+      if (!window.pdfjsLib) { showError(); return; }
+
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+      var pdfDoc = null;
+      var pages = [];          // { wrap, canvas, page, renderedWidth }
+      var observer = null;
+      var lastWidth = 0;
+
+      function availableWidth() {
+        var cs = getComputedStyle(viewer);
+        var pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+        return Math.floor(viewer.clientWidth - pad);
+      }
+
+      function sizePlaceholders() {
+        var w = availableWidth();
+        pages.forEach(function (p) {
+          var vp = p.page.getViewport({ scale: 1 });
+          p.wrap.style.width = w + "px";
+          p.wrap.style.height = Math.round(w * vp.height / vp.width) + "px";
+          p.renderedWidth = 0;
+        });
+        lastWidth = w;
+      }
+
+      function renderPage(p) {
+        var w = availableWidth();
+        if (p.renderedWidth === w || p.rendering) return;
+        p.rendering = true;
+
+        var vp1 = p.page.getViewport({ scale: 1 });
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        var scale = (w / vp1.width) * dpr;
+        var vp = p.page.getViewport({ scale: scale });
+
+        p.canvas.width = Math.floor(vp.width);
+        p.canvas.height = Math.floor(vp.height);
+
+        p.page.render({
+          canvasContext: p.canvas.getContext("2d"),
+          viewport: vp
+        }).promise.then(function () {
+          p.renderedWidth = w;
+          p.rendering = false;
+        }).catch(function () {
+          p.rendering = false;
+        });
+      }
+
+      function observe() {
+        if (observer) observer.disconnect();
+        observer = new IntersectionObserver(function (entries) {
+          entries.forEach(function (e) {
+            if (e.isIntersecting) {
+              var p = pages[e.target.dataset.index];
+              if (p) renderPage(p);
+            }
+          });
+        }, { root: viewer, rootMargin: "600px 0px" });
+
+        pages.forEach(function (p) { observer.observe(p.wrap); });
+      }
+
+      pdfjsLib.getDocument(PDF_URL).promise.then(function (doc) {
+        pdfDoc = doc;
+        viewer.innerHTML = "";
+
+        var jobs = [];
+        for (var i = 1; i <= doc.numPages; i++) {
+          jobs.push(doc.getPage(i));
+        }
+        return Promise.all(jobs);
+      }).then(function (loaded) {
+        loaded.forEach(function (page, i) {
+          var wrap = document.createElement("div");
+          wrap.className = "pdf-page";
+          wrap.dataset.index = i;
+          var canvas = document.createElement("canvas");
+          wrap.appendChild(canvas);
+          viewer.appendChild(wrap);
+          pages.push({ wrap: wrap, canvas: canvas, page: page, renderedWidth: 0 });
+        });
+        sizePlaceholders();
+        observe();
+      }).catch(showError);
+
+      var resizeTimer;
+      window.addEventListener("resize", function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function () {
+          if (!pages.length || availableWidth() === lastWidth) return;
+          sizePlaceholders();
+          observe();
+        }, 200);
+      });
+    })();
+  </script>
 
   <script
     data-goatcounter="https://craftedbynf.goatcounter.com/count"
